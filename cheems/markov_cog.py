@@ -15,11 +15,13 @@ from cheems.targets import Server, Target, User
 
 logger = logging.getLogger(__name__)
 markov_retry_hard_limit = 100
+bot_reply_limit = 3
 
 
 class MarkovCog(commands.Cog):
     def __init__(self, bot: Bot):
         self.bot = bot
+        self.bot_replies: dict[int, int] = {}
 
     @commands.command()
     async def che(self, ctx: Context):
@@ -71,28 +73,38 @@ class MarkovCog(commands.Cog):
     @commands.Cog.listener()
     async def on_message(self, msg: Message):
         """If someone replies to the bot's message, continue the conversation"""
-        if msg.author.id == self.bot.user.id or msg.is_system() \
-                or self._message_contains_command(msg):
+        if msg.author.id == self.bot.user.id or msg.is_system():
+            return
+        if not msg.author.bot:
+            self.bot_replies.pop(msg.channel.id, None)
+        if self._message_contains_command(msg):
             return
 
-        # check if it's a reply to this bot
-        if msg.reference is not None and \
-                msg.reference.resolved.author.id == self.bot.user.id:
+        parent = msg.reference.resolved if msg.reference else None
+        author = getattr(parent, 'author', None)
+        is_reply = author is not None and author.id == self.bot.user.id
+        if not is_reply and not any(m.id == self.bot.user.id for m in msg.mentions):
+            return
+
+        # Reserve a turn before awaiting Discord. Only human messages reset it.
+        if msg.author.bot:
+            count = self.bot_replies.get(msg.channel.id, 0)
+            if count >= bot_reply_limit:
+                return
+            self.bot_replies[msg.channel.id] = count + 1
+
+        if is_reply:
             logger.info(f'{msg.author.name} replied to bot: {msg.system_content}')
             await reply_back(msg)
             return
         # check if it's a mention of this bot. It acts like `cho`.
         m = map_message(msg)
-        for mention in msg.mentions:
-            if mention.id == self.bot.user.id:
-                # if mentioned the bot, do 'ask': continue from the last word
-                prompt = m.text.replace(f'<@{self.bot.user.id}>', '').strip()
-                last_word = get_last_word(prompt)
-                logger.info(f'{msg.author.name} mentioned bot: {m.text}')
-                response = _continue_prompt(m.server, last_word)
-                if len(response) > 0:
-                    await msg.channel.send(response)
-                    # await msg.delete()
+        prompt = m.text.replace(f'<@{self.bot.user.id}>', '').strip()
+        last_word = get_last_word(prompt)
+        logger.info(f'{msg.author.name} mentioned bot: {m.text}')
+        response = _continue_prompt(m.server, last_word)
+        if len(response) > 0:
+            await msg.channel.send(response)
 
     def _message_contains_command(self, msg: Message) -> bool:
         text: str = msg.system_content or ''
