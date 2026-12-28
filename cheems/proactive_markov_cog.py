@@ -26,7 +26,7 @@ class ProactiveMarkovCog(commands.Cog):
         """
         if msg.author.id == self.bot.user.id:
             self.messagesSinceBotByChannel[msg.channel.id] = 0
-        else:
+        elif not msg.author.bot:
             m = map_message(msg)
             if not config.is_feature_allowed('proactive_reply', m.channel):
                 return
